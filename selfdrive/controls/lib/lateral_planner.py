@@ -9,6 +9,15 @@ from selfdrive.controls.lib.desire_helper import DesireHelper
 import cereal.messaging as messaging
 from cereal import log
 
+# odyssey-live-tune ONLY: steerRateCost follows the live preset file
+# (see selfdrive/car/toyota/odyssey_live_tune.py). Re-read at most
+# once a second; a missing/invalid file keeps the CarParams value.
+try:
+  from selfdrive.car.toyota.odyssey_live_tune import read_preset, clamped_preset
+  _LIVE_TUNE = True
+except Exception:
+  _LIVE_TUNE = False
+
 
 class LateralPlanner:
   def __init__(self, CP, use_lanelines=True, wide_camera=False):
@@ -18,6 +27,8 @@ class LateralPlanner:
 
     self.last_cloudlog_t = 0
     self.steer_rate_cost = CP.steerRateCost
+    self._live_tune = _LIVE_TUNE
+    self._update_cnt = 0
     self.solution_invalid_cnt = 0
 
     self.path_xyz = np.zeros((TRAJECTORY_SIZE, 3))
@@ -36,6 +47,16 @@ class LateralPlanner:
   def update(self, sm):
     v_ego = sm['carState'].vEgo
     measured_curvature = sm['controlsState'].curvature
+
+    # Live preset: steerRateCost only; re-read at most once a second.
+    if self._live_tune:
+      self._update_cnt += 1
+      if self._update_cnt % 20 == 0:
+        try:
+          pid, _ = read_preset()
+          self.steer_rate_cost = clamped_preset(pid)["steerRateCost"]
+        except Exception:
+          pass
 
     # Parse model predictions
     md = sm['modelV2']
