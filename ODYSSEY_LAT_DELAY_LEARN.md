@@ -1,5 +1,29 @@
 # odyssey-lat-delay-learn — Odyssey: logging + presets + online steer-delay learning
 
+## v2 learner fix (2026-12-07, after first real drive)
+Stage 2 drive (2 segments, ~50 min, max 44 mph) produced a 3.3 MB
+CSV but the learner never estimated: delay columns all zero, no
+`/data/odyssey_lat_delay.json`. Root cause: MIN_CORR=0.85 on raw
+20 Hz steering-rate diffs is unreachable on this rig (offline raw
+peak corr median ~0.55, max 0.75). v2 changes, log-only behaviour
+unchanged:
+- Smooth both rate signals (5-sample / 0.25 s moving average, same
+  filter both sides so the peak does not shift) before correlating;
+  smoothed peak corr on the real data is ~0.83-0.88.
+- MIN_CORR 0.85 -> 0.60, MIN_CONFIDENCE 0.5 -> 0.30.
+- Edge guard: peak at lag 0.00 or 0.50 is rejected (true delay
+  outside the search range must not claim the edge value; synthetic
+  test caught a true 0.80 s claiming 0.50 s without this).
+- Diagnostics in CSV on every attempt: delay_valid_frac,
+  delay_raw_corr, delay_raw_lag_s, steer_pressed, driver_torque
+  (27 columns total; viewer unchanged, reads first 22).
+- Offline replay of the 2026-12-07 CSV through the v2 learner
+  estimates delay 0.116 / 0.112 s (status=1, 38 blocks each segment)
+  — only slightly above the static 0.10 s, so delay compensation
+  alone is expected to be a small gain. Highway (55-65 mph) data
+  is still needed; preset B/C A/B on the highway is likely the
+  bigger lever for the sway.
+
 Branch of the stable main `0814ODY@1db06ec`. `0814ODY` is untouched.
 `odyssey-live-tune` v1 (0fb2928) is NOT installed — this branch
 contains v1's logging + presets AND the delay learner together,

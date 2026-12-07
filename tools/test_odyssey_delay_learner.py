@@ -40,7 +40,7 @@ def load_module():
   return mod
 
 
-def run_case(Learner, true_delay, seconds=180, seed=1):
+def run_case(Learner, true_delay, seconds=180, seed=1, noise=0.05):
   rnd = random.Random(seed)
   learner = Learner(initial_delay=0.10)
   # rich excitation: sum of sines, ~4 deg amplitude
@@ -53,7 +53,7 @@ def run_case(Learner, true_delay, seconds=180, seed=1):
   for i in range(n):
     t = i * dt
     d = desired(t)
-    a = desired(t - true_delay) + rnd.gauss(0, 0.05)
+    a = desired(t - true_delay) + rnd.gauss(0, noise)
     learner.update(d, a, True)
   return learner
 
@@ -88,9 +88,9 @@ def main():
               learner.status == 0 and learner.delay == 0.10,
               "-> status=%d learned %.3fs" % (learner.status, learner.delay))
   learner = run_case(Learner, 0.00, seconds=150, seed=7)
-  ok &= check("clamp low 0.00s -> 0.05s",
-              learner.status == 1 and learner.delay == 0.05,
-              "-> learned %.3fs" % learner.delay)
+  ok &= check("true 0.00s (edge peak) -> no false estimate",
+              learner.status == 0 and learner.delay == 0.10,
+              "-> status=%d learned %.3fs" % (learner.status, learner.delay))
 
   # 3. no excitation: constant angle must NOT produce an estimate
   learner = Learner(initial_delay=0.10)
@@ -150,6 +150,29 @@ def main():
   # 7. preset clamping: unknown preset id falls back to A
   ok &= check("unknown preset 99 -> A (kp 0.28)",
               mod.clamped_preset(99)["kpV"] == [0.28])
+
+  # 8. v2: noisy actual angle like the real rig (2026-12-07 CSV:
+  #    raw rate corr ~0.55 median). With smoothing the learner must
+  #    still recover the delay; v1's 0.85 raw gate never could.
+  learner = run_case(Learner, 0.15, seconds=240, seed=3, noise=0.35)
+  ok &= check("noisy rig 0.15s recovered (v2 smoothing)",
+              learner.status == 1 and abs(learner.delay - 0.15) <= 0.05,
+              "-> learned %.3fs status=%d corr=%.2f blocks=%d" % (
+                learner.delay, learner.status, learner.corr,
+                len(learner.block_means)))
+
+  # 9. v2 diagnostics: every attempt records valid fraction and the
+  #    raw peak, even when rejected; CSV header carries the new columns
+  ok &= check("diagnostics recorded (valid_frac/raw corr/raw lag)",
+              learner.last_valid_frac > 0.99 and learner.last_raw_corr > 0.6
+              and 0.0 <= learner.last_raw_lag <= 0.50,
+              "valid=%.2f raw_corr=%.2f raw_lag=%.2f" % (
+                learner.last_valid_frac, learner.last_raw_corr,
+                learner.last_raw_lag))
+  ok &= check("CSV header has 27 columns incl. diagnostics",
+              len(mod.LOG_HEADER.strip().split(",")) == 27
+              and "delay_valid_frac" in mod.LOG_HEADER
+              and "steer_pressed" in mod.LOG_HEADER)
 
   print("ALL PASS" if ok else "SOME CHECKS FAILED")
   return 0 if ok else 1

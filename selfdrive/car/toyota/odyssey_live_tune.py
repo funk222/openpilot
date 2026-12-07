@@ -93,7 +93,8 @@ LOG_HEADER = ("t,v_mph,active,preset,steer_des_deg,steer_deg,angle_err_deg,"
               "pid_p,pid_i,pid_f,pid_out,curvature,steer_ratio,"
               "stiffness,angle_offset_deg,steer_torque,"
               "delay_s,delay_corr,delay_conf,delay_blocks,delay_status,"
-              "delay_used_s\n")
+              "delay_used_s,delay_valid_frac,delay_raw_corr,"
+              "delay_raw_lag_s,steer_pressed,driver_torque\n")
 
 
 def _clamp(x, lo, hi):
@@ -184,8 +185,17 @@ class OdysseyDelayLearner:
   # The rate sharpens the peak — the same reason upstream correlates
   # lateral accel (a rate-like signal) instead of curvature.
   MIN_DIFF_STD_DEG = 0.03  # per 20 Hz sample, ~0.6 deg/s of steering rate
-  MIN_CORR = 0.85
-  MIN_CONFIDENCE = 0.5
+  # v2 (2026-12-07 real-data finding): raw 20 Hz angle-rate correlation
+  # on this rig peaks at only ~0.55 median (max 0.75 over a full day),
+  # so the original MIN_CORR=0.85 was unreachable and the learner never
+  # estimated. Smoothing both rate signals with a 5-sample (0.25 s)
+  # moving average first raises the peak to ~0.83-0.88 without shifting
+  # it (same filter both sides); gate 0.60 keeps a real margin above
+  # noise while staying reachable. Confidence gate lowered likewise:
+  # smoothing broadens the peak, so the high-corr run is wider.
+  SMOOTH_SAMPLES = 5
+  MIN_CORR = 0.60
+  MIN_CONFIDENCE = 0.30
   BLOCK_SIZE = 10
   BLOCKS_NEEDED = 3
 
@@ -202,6 +212,13 @@ class OdysseyDelayLearner:
     self.corr = 0.0
     self.confidence = 0.0
     self.status = 0  # 0 = learning, 1 = estimated
+    # v2 diagnostics, updated on EVERY estimate attempt (accepted or
+    # not) and logged to CSV, so a drive that learns nothing still
+    # shows which gate rejected it. v1 only set corr/conf on success,
+    # which made a full day of rejections look like all-zero columns.
+    self.last_valid_frac = 0.0
+    self.last_raw_corr = 0.0
+    self.last_raw_lag = 0.0
     self._load_state()
 
   # -- persistence ---------------------------------------------------
@@ -260,13 +277,15 @@ class OdysseyDelayLearner:
   def _try_estimate(self):
     if len(self.desired) < self.NEED_SAMPLES:
       return
-    if sum(self.valid) < 0.8 * len(self.valid):
+    self.last_valid_frac = sum(self.valid) / float(len(self.valid))
+    if self.last_valid_frac < 0.8:
       return
     lag, corr, conf = self._estimate_lag()
-    if lag is None:
-      return
+    # diagnostics reflect the latest attempt either way
     self.corr = corr
     self.confidence = conf
+    if lag is None:
+      return
     self._block_sum += lag
     self._block_n += 1
     if self._block_n >= self.BLOCK_SIZE:
@@ -299,6 +318,9 @@ class OdysseyDelayLearner:
     ddes = [des[i] - des[i - 1] for i in range(1, n)]
     dact = [act[i] - act[i - 1] for i in range(1, n)]
     dval = [val[i] and val[i - 1] for i in range(1, n)]
+    # v2: smooth both rate signals (same filter, peak does not shift)
+    ddes = self._smooth(ddes)
+    dact = self._smooth(dact)
     m = len(ddes)
     vd = [ddes[i] for i in range(m) if dval[i]]
     va = [dact[i] for i in range(m) if dval[i]]
@@ -329,8 +351,17 @@ class OdysseyDelayLearner:
 
     peak = max(range(len(corrs)), key=lambda i: corrs[i])
     corr = corrs[peak]
+    self.last_raw_corr = corr
+    self.last_raw_lag = self.LAGS[peak]
     if corr < self.MIN_CORR:
-      return None, 0.0, 0.0
+      return None, corr, 0.0
+    # v2 edge guard: a peak at lag 0.00 or 0.50 means the true delay
+    # is outside the search range (or there is no real peak). With
+    # smoothing + the lower corr gate, a true 0.80 s delay otherwise
+    # passes at the 0.50 edge and would claim a false 0.50 s estimate
+    # (caught by the synthetic test). Interior peaks only.
+    if peak == 0 or peak == len(corrs) - 1:
+      return None, corr, 0.0
     # parabolic peak interpolation (sub-sample, like upstream)
     lag = self.LAGS[peak]
     if 0 < peak < len(corrs) - 1:
@@ -350,5 +381,26 @@ class OdysseyDelayLearner:
     width_s = (hi - lo + 1) * 0.05
     confidence = max(0.0, min(1.0, 1.0 - width_s))
     if confidence < self.MIN_CONFIDENCE:
-      return None, 0.0, 0.0
+      return None, corr, confidence
     return lag, corr, confidence
+
+  def _smooth(self, x):
+    """Centered moving average, SMOOTH_SAMPLES wide. Same filter on
+    desired and actual, so the correlation peak does not shift."""
+    w = self.SMOOTH_SAMPLES
+    if w <= 1 or len(x) < w:
+      return list(x)
+    half = w // 2
+    out = []
+    run = sum(x[:w])
+    for i in range(len(x)):
+      lo = i - half
+      hi = i + half
+      if lo < 0 or hi >= len(x):
+        seg = x[max(0, lo):hi + 1]
+        out.append(sum(seg) / len(seg))
+      else:
+        if i > half:
+          run += x[hi] - x[lo - 1]
+        out.append(run / w)
+    return out

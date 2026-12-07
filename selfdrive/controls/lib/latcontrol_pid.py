@@ -166,17 +166,27 @@ class LatControlPID(LatControl):
             dconf = self._delay_learner.confidence
             dblocks = len(self._delay_learner.block_means)
             dstatus = self._delay_learner.status
+            dvalid = self._delay_learner.last_valid_frac
+            draw_corr = self._delay_learner.last_raw_corr
+            draw_lag = self._delay_learner.last_raw_lag
           else:
             dly = dcorr = dconf = 0.0
             dblocks = 0
             dstatus = 0
-          row = ("%.1f,%.1f,%d,%d,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f,%.3f,%.5f,%.2f,%.2f,%.2f,%d,%.3f,%.2f,%.2f,%d,%d,%.3f" % (
+            dvalid = draw_corr = draw_lag = 0.0
+          try:
+            dtq = int(CS.steeringTorque)
+          except Exception:
+            dtq = 0
+          row = ("%.1f,%.1f,%d,%d,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f,%.3f,%.5f,%.2f,%.2f,%.2f,%d,%.3f,%.2f,%.2f,%d,%d,%.3f,%.2f,%.2f,%.2f,%d,%d" % (
             sec_since_boot(), CS.vEgo * 2.23694, 1 if active else 0, self._preset_id,
             angle_steers_des, CS.steeringAngleDeg, pid_log.angleError,
             self.pid.p, self.pid.i, self.pid.f, output_steer,
             desired_curvature, params.steerRatio, params.stiffnessFactor,
             params.angleOffsetDeg, tq,
-            dly, dcorr, dconf, dblocks, dstatus, delay_used_s))
+            dly, dcorr, dconf, dblocks, dstatus, delay_used_s,
+            dvalid, draw_corr, draw_lag,
+            1 if CS.steeringPressed else 0, dtq))
           log_lat_row(row)
         except Exception:
           pass
