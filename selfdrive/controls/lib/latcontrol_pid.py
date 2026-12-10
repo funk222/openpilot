@@ -15,7 +15,8 @@ from cereal import log
 try:
   from selfdrive.car.toyota.odyssey_live_tune import (
     read_preset, clamped_preset, log_lat_row,
-    OdysseyDelayLearner, read_delay_mode)
+    OdysseyDelayLearner, read_delay_mode,
+    preset_cycle_enabled, advance_preset_cycle)
   _LIVE_TUNE = True
 except Exception:
   _LIVE_TUNE = False
@@ -33,6 +34,9 @@ class LatControlPID(LatControl):
     self._live_tune = _LIVE_TUNE and abs(CP.lateralTuning.pid.kpV[0] - 0.28) < 0.05
     self._preset_id = 0
     self._frame = 0
+    # Cycle mode: advance A->B->C->A on disengage (see odyssey_live_tune)
+    self._was_active = False
+    self._active_frames = 0
     # Delay learner (log-only by default). Initial delay is the car's
     # own static steerActuatorDelay (0.10 s for the Odyssey).
     self._delay_learner = None
@@ -85,6 +89,23 @@ class LatControlPID(LatControl):
     pid_log.steeringAngleDesiredDeg = angle_steers_des
     pid_log.angleError = angle_steers_des - CS.steeringAngleDeg
     delay_used_s = 0.0
+
+    # Cycle mode (preset file = "cycle"): each disengage after an
+    # engaged stretch of >=3 s advances A->B->C->A, applied below
+    # while disengaged, so the next engage uses the next preset.
+    # The 3 s minimum keeps an accidental tap from cycling.
+    if self._live_tune:
+      if active:
+        self._active_frames += 1
+      elif self._was_active:
+        if self._active_frames >= 300:
+          try:
+            if preset_cycle_enabled():
+              advance_preset_cycle()
+          except Exception:
+            pass
+        self._active_frames = 0
+      self._was_active = bool(active)
 
     # Delay learner sampling at 20 Hz (every 5th update), in time order
     # whether engaged or not, so the lag alignment stays true. Valid

@@ -43,6 +43,11 @@ is larger, the PID over-corrects and oscillates.
    - 2 = C smoothest: kp 0.22 / 0.17 / 0.12, ki 0.04, steerRateCost 3.5
    - kf stays 0.00003. Gains clamped, apply only while disengaged.
    - Switch: `echo 1 > /data/odyssey_lat_preset`, disengage, re-engage.
+   - Cycle mode: `echo cycle > /data/odyssey_lat_preset` — preset
+     advances A→B→C→A automatically on each disengage after ≥3 s
+     engaged, so the next engage uses the next preset. State in
+     `/data/odyssey_lat_preset_state` (missing = A). Writing 0/1/2
+     fixes a preset and turns cycle off.
 2. **Online steer-delay learning** — port of upstream openpilot
    0.9.9 / 0.10.0 (`lagd.py`, LateralLagEstimator, PR #34531/#34975).
    Upstream cross-correlates desired curvature with IMU yaw rate

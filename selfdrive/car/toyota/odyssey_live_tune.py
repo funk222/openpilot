@@ -17,6 +17,16 @@ Two features, one file:
    missing preset file means preset 0; gains apply only while
    disengaged.
 
+   CYCLE MODE (2026-12-09, driver request): write "cycle" (or 3)
+   to the preset file and the preset advances A -> B -> C -> A by
+   itself every time the driver disengages after an engaged stretch
+   of at least 3 s, so the next engage uses the next preset — no
+   stopping, no SSH, no passenger with a laptop. The current cycle
+   position is kept in /data/odyssey_lat_preset_state (missing = A;
+   write 0 there to restart the cycle at A). Writing 0/1/2 to the
+   preset file turns cycle mode off and fixes that preset. The CSV
+   preset column always shows the preset actually in use.
+
 2. ONLINE STEER-DELAY LEARNING — port of upstream openpilot
    0.9.9 "Steering actuation delay is now learned online" /
    0.10.0 "Enable live-learned steering actuation delay"
@@ -72,6 +82,7 @@ import os
 from collections import deque
 
 PRESET_PATH = "/data/odyssey_lat_preset"
+PRESET_STATE_PATH = "/data/odyssey_lat_preset_state"
 LOG_PATH = "/data/odyssey_lat_live.csv"
 LOG_MAX_BYTES = 10 * 1024 * 1024
 
@@ -104,15 +115,60 @@ def _clamp(x, lo, hi):
     return lo
 
 
-def read_preset():
-  """Return (preset_id, preset_dict). Never raises; defaults to preset 0."""
+def _preset_file_text():
   try:
     with open(PRESET_PATH, "r") as f:
+      return f.read().strip().split()[0].lower()
+  except (OSError, ValueError, IndexError):
+    return ""
+
+
+def preset_cycle_enabled():
+  """True when the preset file says "cycle" (or 3). Never raises."""
+  return _preset_file_text() in ("cycle", "3")
+
+
+def _read_cycle_state():
+  try:
+    with open(PRESET_STATE_PATH, "r") as f:
       pid = int(f.read().strip().split()[0])
   except (OSError, ValueError, IndexError):
     pid = 0
-  if pid not in PRESETS:
-    pid = 0
+  return pid if pid in PRESETS else 0
+
+
+def advance_preset_cycle():
+  """Move the cycle A -> B -> C -> A and persist it. Returns new id.
+
+  Called only on a disengage transition (see latcontrol_pid), so the
+  gains never change mid-engagement. Never raises.
+  """
+  pid = (_read_cycle_state() + 1) % len(PRESETS)
+  try:
+    with open(PRESET_STATE_PATH, "w") as f:
+      f.write(str(pid))
+  except OSError:
+    pass
+  return pid
+
+
+def read_preset():
+  """Return (preset_id, preset_dict). Never raises; defaults to preset 0.
+
+  In cycle mode the id comes from the cycle state file, so every
+  reader (PID gains and planner steerRateCost alike) agrees on the
+  preset actually in use.
+  """
+  text = _preset_file_text()
+  if text in ("cycle", "3"):
+    pid = _read_cycle_state()
+  else:
+    try:
+      pid = int(text)
+    except ValueError:
+      pid = 0
+    if pid not in PRESETS:
+      pid = 0
   return pid, PRESETS[pid]
 
 

@@ -174,6 +174,33 @@ def main():
               and "delay_valid_frac" in mod.LOG_HEADER
               and "steer_pressed" in mod.LOG_HEADER)
 
+  # 10. cycle mode: preset file "cycle" -> A->B->C->A on advance,
+  #     state persisted; fixed 0/1/2 turns cycle off
+  old_preset, old_state = mod.PRESET_PATH, mod.PRESET_STATE_PATH
+  try:
+    p_preset, p_state = write_tmp("cycle"), write_tmp("0")
+    mod.PRESET_PATH, mod.PRESET_STATE_PATH = p_preset, p_state
+    seq = [mod.read_preset()[0]]
+    for _ in range(3):
+      mod.advance_preset_cycle()
+      seq.append(mod.read_preset()[0])
+    ok &= check("cycle advances A->B->C->A", seq == [0, 1, 2, 0],
+                "seq=%s" % (seq,))
+    ok &= check("cycle enabled detected", mod.preset_cycle_enabled())
+    with open(p_preset, "w") as f:
+      f.write("2")
+    ok &= check("fixed preset 2 overrides cycle state",
+                mod.read_preset()[0] == 2 and not mod.preset_cycle_enabled())
+    with open(p_state, "w") as f:
+      f.write("bad")
+    with open(p_preset, "w") as f:
+      f.write("cycle")
+    ok &= check("corrupt cycle state -> A", mod.read_preset()[0] == 0)
+    os.unlink(p_preset)
+    os.unlink(p_state)
+  finally:
+    mod.PRESET_PATH, mod.PRESET_STATE_PATH = old_preset, old_state
+
   print("ALL PASS" if ok else "SOME CHECKS FAILED")
   return 0 if ok else 1
 
